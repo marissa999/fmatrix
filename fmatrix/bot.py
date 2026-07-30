@@ -2,6 +2,8 @@
 Main Matrix Bot Implementation
 """
 
+from pathlib import Path
+
 import asyncio
 import logging
 import ssl
@@ -42,16 +44,21 @@ class FMatrixBot:
         self.client: Optional[AsyncClient] = None
         self.db: Optional[Database] = None
         self.lastfm = LastfmClient(
-            self.config.lastfm_api_key, self.config.lastfm_api_secret
+            self.config.lastfm_api_key, 
+            self.config.lastfm_api_secret,
         )
         self.discogs = None
         if self.config.discogs_user_token:
-            self.discogs = DiscogsClient(self.config.discogs_user_token)
+            self.discogs = DiscogsClient(
+                self.config.discogs_user_token,
+            )
         self.spotify = None
         if self.config.spotify_client_id and self.config.spotify_client_secret:
             self.spotify = SpotifyClient(
-                self.config.spotify_client_id, self.config.spotify_client_secret
+                self.config.spotify_client_id,
+                self.config.spotify_client_secret,
             )
+
         self.lyrics = LyricsClient()
         self.command_handler: Optional[CommandHandler] = None
 
@@ -62,244 +69,581 @@ class FMatrixBot:
         logger.info("Database initialized")
 
     async def setup_client(self):
-        """Set up the Matrix client."""
+        """Set up Matrix client with persistent E2EE store."""
+
+        Path(self.config.matrix_store_path).mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
         client_config = AsyncClientConfig(
             request_timeout=120,
             max_timeouts=10,
         )
-        ssl_context = ssl.create_default_context(cafile=certifi.where())
+
+        ssl_context = ssl.create_default_context(
+            cafile=certifi.where()
+        )
+
         self.client = AsyncClient(
             self.config.matrix_homeserver,
             self.config.matrix_user_id,
+            device_id=self.config.matrix_device_id,
+            store_path=self.config.matrix_store_path,
             config=client_config,
             ssl=ssl_context,
         )
 
-        logger.info(f"Matrix client initialized for {self.config.matrix_user_id}")
+        logger.info(
+            "Matrix client initialized for %s (device %s)",
+            self.config.matrix_user_id,
+            self.config.matrix_device_id,
+        )
 
     async def check_homeserver(self):
         """Probe the homeserver to surface connectivity errors early."""
-        url = f"{self.config.matrix_homeserver}/_matrix/client/versions"
+
+        url = (
+            f"{self.config.matrix_homeserver}"
+            "/_matrix/client/versions"
+        )
+
         timeout = aiohttp.ClientTimeout(total=10)
+
         try:
-            ssl_context = ssl.create_default_context(cafile=certifi.where())
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url, ssl=ssl_context) as resp:
+            ssl_context = ssl.create_default_context(
+                cafile=certifi.where()
+            )
+
+            async with aiohttp.ClientSession(
+                timeout=timeout
+            ) as session:
+
+                async with session.get(
+                    url,
+                    ssl=ssl_context,
+                ) as resp:
+
                     logger.info(
                         "Homeserver probe OK: %s (status %s)",
                         url,
                         resp.status,
                     )
+
         except Exception as e:
-            logger.error("Homeserver probe failed: %s (%s)", url, e)
+            logger.error(
+                "Homeserver probe failed: %s (%s)",
+                url,
+                e,
+            )
 
     async def login(self):
-        """Authenticate with the Matrix homeserver.
+        """
+        Authenticate with Matrix.
 
-        If MATRIX_ACCESS_TOKEN is configured, use it directly and verify it with
-        /whoami. Otherwise fall back to password login.
+        Prefer an existing access token.
+        Fall back to password login if no token exists.
         """
 
-        access_token = getattr(self.config, "matrix_access_token", None)
+        access_token = self.config.matrix_access_token
 
         if access_token:
             logger.info("Using Matrix access token")
 
-            self.client.access_token = access_token
+            # Required before load_store()
             self.client.user_id = self.config.matrix_user_id
+            self.client.device_id = self.config.matrix_device_id
+
+            self.client.load_store()
+
+            self.client.access_token = access_token
 
             response = await self.client.whoami()
 
             if isinstance(response, WhoamiResponse):
                 logger.info(
-                    "Access token verified. Logged in as %s",
+                    "Access token verified for %s",
                     response.user_id,
                 )
+
+                await self.initialize_e2ee()
                 return True
 
-            logger.error("Access token verification failed: %s", response)
+            logger.error(
+                "Access token validation failed: %s",
+                response,
+            )
+
             return False
 
-        logger.info("Using Matrix password login")
+            
+        if access_token:
+            logger.info(
+                "Using Matrix access token"
+            )
 
-        login_response = await self.client.login(self.config.matrix_password)
+            self.client.access_token = access_token
+            self.client.user_id = (
+                self.config.matrix_user_id
+            )
 
-        if isinstance(login_response, LoginResponse):
+            response = await self.client.whoami()
+
+            if isinstance(response, WhoamiResponse):
+                logger.info(
+                    "Access token verified for %s",
+                    response.user_id,
+                )
+
+                await self.initialize_e2ee()
+
+                return True
+
+            logger.error(
+                "Access token validation failed: %s",
+                response,
+            )
+
+            return False
+
+        logger.info(
+            "Using Matrix password login"
+        )
+
+        response = await self.client.login(
+            self.config.matrix_password
+        )
+
+        if isinstance(response, LoginResponse):
+
             logger.info(
                 "Logged in successfully. Device ID: %s",
-                login_response.device_id,
+                response.device_id,
             )
+
+            await self.initialize_e2ee()
+
             return True
 
-        logger.error("Login failed: %s", login_response)
+        logger.error(
+            "Login failed: %s",
+            response,
+        )
+
         return False
+
+    
+    async def initialize_e2ee(self):
+        """
+        Initialize Matrix encryption.
+
+        nio handles key management internally. We only ensure
+        that pending keys are uploaded if needed.
+        """
+
+        logger.info(
+            "Initializing Matrix E2EE"
+        )
+
+        try:
+            response = await self.client.keys_upload()
+
+            logger.info(
+                "Device keys uploaded: %s",
+                response,
+            )
+
+        except Exception as e:
+            if "No key upload needed" in str(e):
+                logger.info(
+                    "No device keys need uploading"
+                )
+                return
+
+            logger.error(
+                "E2EE initialization failed: %s",
+                e,
+                exc_info=True,
+            )
+            raise    
 
     async def join_configured_rooms(self):
         """Join pre-configured rooms."""
+
         if not self.config.auto_join_rooms:
+
             logger.warning(
-                "No rooms configured in AUTO_JOIN_ROOMS. Skipping auto-join."
+                "No rooms configured in AUTO_JOIN_ROOMS"
             )
+
             return
 
         for room in self.config.auto_join_rooms:
+
             try:
+
                 response = await self.client.join(room)
+
                 if hasattr(response, "room_id"):
-                    logger.info(f"Successfully joined room: {room}")
+
+                    logger.info(
+                        "Successfully joined room: %s",
+                        room,
+                    )
+
                 else:
-                    logger.error(f"Failed to join room {room}: {response}")
+
+                    logger.error(
+                        "Failed to join room %s: %s",
+                        room,
+                        response,
+                    )
+
             except Exception as e:
-                logger.error(f"Failed to join room {room}: {e}")
+
+                logger.error(
+                    "Failed to join room %s: %s",
+                    room,
+                    e,
+                )
 
     async def accept_pending_invites(self):
-        """Accept all pending room invites."""
-        for room_id in list(self.client.invited_rooms):
+        """
+        Accept pending invites.
+
+        Encrypted rooms will be handled automatically by nio
+        after joining.
+        """
+
+        for room_id in list(
+            self.client.invited_rooms
+        ):
+
             try:
-                response = await self.client.join(room_id)
+
+                response = await self.client.join(
+                    room_id
+                )
+
                 if hasattr(response, "room_id"):
-                    logger.info(f"Auto-accepted invite to room: {room_id}")
+
+                    logger.info(
+                        "Accepted invite to %s",
+                        room_id,
+                    )
+
                 else:
-                    logger.error(f"Failed to accept invite to {room_id}: {response}")
+
+                    logger.error(
+                        "Failed to accept invite %s: %s",
+                        room_id,
+                        response,
+                    )
+
             except Exception as e:
-                logger.error(f"Failed to accept invite to {room_id}: {e}")
 
-    async def invite_callback(self, room: MatrixRoom, event: InviteEvent):
-        """Handle room invites - auto-join any room we're invited to."""
+                logger.error(
+                    "Failed accepting invite %s: %s",
+                    room_id,
+                    e,
+                )
+
+    async def invite_callback(
+        self,
+        room: MatrixRoom,
+        event: InviteEvent,
+    ):
+        """
+        Automatically join invited rooms.
+        """
+
         room_id = room.room_id
-        logger.info(f"Received invite to room: {room_id}")
+
+        logger.info(
+            "Received invite to room: %s",
+            room_id,
+        )
+
         try:
-            response = await self.client.join(room_id)
+
+            response = await self.client.join(
+                room_id
+            )
+
             if hasattr(response, "room_id"):
-                logger.info(f"Successfully joined room after invite: {room_id}")
+
+                logger.info(
+                    "Joined invited room: %s",
+                    room_id,
+                )
+
             else:
-                logger.error(f"Failed to join invited room {room_id}: {response}")
-        except Exception as e:
-            logger.error(f"Failed to join invited room {room_id}: {e}")
 
-    async def message_callback(self, room: MatrixRoom, event: RoomMessage):
-        """Handle incoming messages."""
+                logger.error(
+                    "Failed joining %s: %s",
+                    room_id,
+                    response,
+                )
+
+        except Exception as e:
+
+            logger.error(
+                "Failed joining invited room %s: %s",
+                room_id,
+                e,
+            )
+
+    async def message_callback(
+        self,
+        room: MatrixRoom,
+        event: RoomMessage,
+    ):
+        """
+        Handle incoming messages.
+
+        matrix-nio decrypts encrypted room messages before
+        delivering them here, so this works for both:
+        - m.room.message
+        - m.room.encrypted -> decrypted m.room.message
+        """
+
         try:
-            # Ignore messages from the bot itself
+
+            # Ignore our own messages
             if event.sender == self.config.matrix_user_id:
                 return
 
-            # Check if message starts with command prefix
-            if not event.body.startswith(self.config.command_prefix):
+            if not event.body.startswith(
+                self.config.command_prefix
+            ):
                 return
 
-            # Handle command
             await self.command_handler.handle_command(
-                room=room, sender=event.sender, message=event.body, client=self.client
+                room=room,
+                sender=event.sender,
+                message=event.body,
+                client=self.client,
             )
 
         except Exception as e:
-            logger.error(f"Error handling message: {e}", exc_info=True)
 
-    async def reaction_callback(self, room: MatrixRoom, event: ReactionEvent):
-        """Handle reaction events for pagination."""
+            logger.error(
+                "Error handling message: %s",
+                e,
+                exc_info=True,
+            )
+
+    async def reaction_callback(
+        self,
+        room: MatrixRoom,
+        event: ReactionEvent,
+    ):
+        """Handle reaction events."""
+
         try:
-            logger.info(f"Reaction callback triggered - Sender: {event.sender}")
-            logger.info(f"Reacted to event: {event.reacts_to}, Key: {event.key}")
 
-            # Ignore reactions from the bot itself
+            logger.info(
+                "Reaction callback triggered - Sender: %s",
+                event.sender,
+            )
+
             if event.sender == self.config.matrix_user_id:
-                logger.info("Ignoring reaction from bot itself")
                 return
 
-            # Handle the reaction
             await self.command_handler.handle_reaction(
-                room=room, event=event, sender=event.sender, client=self.client
+                room=room,
+                event=event,
+                sender=event.sender,
+                client=self.client,
             )
 
         except Exception as e:
-            logger.error(f"Error handling reaction: {e}", exc_info=True)
+
+            logger.error(
+                "Error handling reaction: %s",
+                e,
+                exc_info=True,
+            )
 
     async def close(self):
-        """Close all HTTP sessions and the database."""
+        """Close resources."""
+
         await self.lastfm.close()
+
         if self.discogs:
             await self.discogs.close()
+
         await self.lyrics.close()
+
         if self.db:
             await self.db.close()
+
         if self.client:
             await self.client.close()
 
     async def run(self):
         """Run the bot."""
+
         await self.setup_client()
+
         await self.check_homeserver()
+
+        await self.init_db()
+
         self.command_handler = CommandHandler(
-            self.db, self.lastfm, self.discogs, self.spotify, self.lyrics, self.config
+            self.db,
+            self.lastfm,
+            self.discogs,
+            self.spotify,
+            self.lyrics,
+            self.config,
         )
 
         logged_in = await self.login()
+
         if not logged_in:
-            logger.error("Matrix login failed; exiting.")
+
+            logger.error(
+                "Matrix login failed; exiting."
+            )
+
             await self.close()
+
             return False
 
-        # Join configured rooms
         await self.join_configured_rooms()
 
-        # Accept any pending invites from before bot started
         await self.accept_pending_invites()
 
-        # Start cache cleanup background task
-        asyncio.create_task(self.cache_cleanup_loop())
+        asyncio.create_task(
+            self.cache_cleanup_loop()
+        )
 
-        logger.info("Starting sync loop...")
-        # Use custom sync loop to handle invites
+        logger.info(
+            "Starting sync loop..."
+        )
+
         try:
+
             await self.sync_with_invite_handling()
+
         finally:
+
             await self.close()
+
         return True
 
     async def cache_cleanup_loop(self):
-        """Periodically clean up old cache entries."""
+        """Periodically clean old cache entries."""
+
         runs = 0
+
         while True:
+
             try:
-                # Wait 1 hour between cleanups
-                await asyncio.sleep(3600)
-                logger.info("Running cache cleanup...")
-                await self.db.clear_old_cache(max_age_hours=24)
-                await self.db.clear_old_playcount_cache(max_age_hours=24)
-                await self.db.clear_old_auth_tokens(max_age_hours=24)
+
+                await asyncio.sleep(
+                    3600
+                )
+
+                logger.info(
+                    "Running cache cleanup..."
+                )
+
+                await self.db.clear_old_cache(
+                    max_age_hours=24
+                )
+
+                await self.db.clear_old_playcount_cache(
+                    max_age_hours=24
+                )
+
+                await self.db.clear_old_auth_tokens(
+                    max_age_hours=24
+                )
+
                 runs += 1
+
                 if runs % 24 == 0:
+
                     await self.db.optimize()
-                logger.info("Cache cleanup completed")
+
+                logger.info(
+                    "Cache cleanup completed"
+                )
+
             except asyncio.CancelledError:
+
                 raise
+
             except Exception as e:
-                logger.error(f"Error during cache cleanup: {e}", exc_info=True)
+
+                logger.error(
+                    "Error during cache cleanup: %s",
+                    e,
+                    exc_info=True,
+                )
 
     async def sync_with_invite_handling(self):
-        """Sync loop that handles room invites automatically."""
-        # First sync: establish sync token without processing events
-        logger.info("Initial sync - establishing connection...")
-        initial_sync = await self.client.sync(timeout=30000)
+        """
+        Sync loop.
 
-        # NOW set up event handlers after we have the sync token
-        self.client.add_event_callback(self.message_callback, RoomMessage)
+        Encryption handling is performed by matrix-nio.
+        """
 
-        # Add callback for room invites to auto-join
-        self.client.add_event_callback(self.invite_callback, InviteEvent)
+        logger.info(
+            "Initial sync - establishing connection..."
+        )
 
-        # Add callback for reactions (pagination)
-        self.client.add_event_callback(self.reaction_callback, ReactionEvent)
+        initial_sync = await self.client.sync(
+            timeout=30000,
+            full_state=True,
+        )
 
-        logger.info("Bot ready - processing new messages only")
+        if not isinstance(
+            initial_sync,
+            SyncResponse,
+        ):
+
+            logger.warning(
+                "Initial sync failed: %s",
+                initial_sync,
+            )
+
+        # Message callbacks
+        self.client.add_event_callback(
+            self.message_callback,
+            RoomMessage,
+        )
+
+        self.client.add_event_callback(
+            self.invite_callback,
+            InviteEvent,
+        )
+
+        self.client.add_event_callback(
+            self.reaction_callback,
+            ReactionEvent,
+        )
+
+        logger.info(
+            "Bot ready - processing messages"
+        )
+
         while True:
-            # Check for new invites before syncing
+
             await self.accept_pending_invites()
 
-            # Sync with new messages only (10 second timeout for fast message polling)
-            sync_response = await self.client.sync(timeout=10000)
+            sync_response = await self.client.sync(
+                timeout=10000,
+            )
 
-            if not isinstance(sync_response, SyncResponse):
-                logger.warning(f"Sync failed: {sync_response}")
-                continue
+            if not isinstance(
+                sync_response,
+                SyncResponse,
+            ):
+
+                logger.warning(
+                    "Sync failed: %s",
+                    sync_response,
+                )

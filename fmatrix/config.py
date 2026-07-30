@@ -57,6 +57,7 @@ class Config:
         self.matrix_password = _get("MATRIX_PASSWORD", file_config)
         self.matrix_access_token = _get("MATRIX_ACCESS_TOKEN", file_config)
         self.matrix_device_id = _get("MATRIX_DEVICE_ID", file_config, "FMBOT001")
+        self.matrix_store_path = _get("MATRIX_STORE_PATH", file_config, "/data/matrix-store")
 
         # Last.fm Configuration
         self.lastfm_api_key = _get("LASTFM_API_KEY", file_config)
@@ -84,7 +85,7 @@ class Config:
         self.db_path = str(data_dir / "fmatrix.db")
 
         # Validate required configuration
-        if not self.matrix_password:
-            raise ValueError("MATRIX_PASSWORD is required (set in environment or config file)")
+        if not self.matrix_password and not self.matrix_access_token:
+            raise ValueError("MATRIX_PASSWORD or MATRIX_ACCESS_TOKEN is required (set in environment or config file)")
         if not self.lastfm_api_key:
             raise ValueError("LASTFM_API_KEY is required (set in environment or config file)")

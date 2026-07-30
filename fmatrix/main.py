@@ -69,9 +69,6 @@ async def main(config_path=None):
     health_task = asyncio.create_task(health_check_loop())
 
     try:
-        # Initialize database
-        await bot.init_db()
-
         # Start the bot
         run_result = await bot.run()
         if run_result is False:
