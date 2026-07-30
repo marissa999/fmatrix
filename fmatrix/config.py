@@ -55,6 +55,7 @@ class Config:
         self.matrix_homeserver = _get("MATRIX_HOMESERVER", file_config, "https://matrix.org")
         self.matrix_user_id = _get("MATRIX_USER_ID", file_config, "@fmbot:matrix.org")
         self.matrix_password = _get("MATRIX_PASSWORD", file_config)
+        self.matrix_access_token = _get("MATRIX_ACCESS_TOKEN", file_config)
         self.matrix_device_id = _get("MATRIX_DEVICE_ID", file_config, "FMBOT001")
 
         # Last.fm Configuration

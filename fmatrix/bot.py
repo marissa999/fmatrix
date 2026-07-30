@@ -17,7 +17,11 @@ from nio import (
     ReactionEvent,
     RoomMessage,
 )
-from nio.responses import LoginResponse, SyncResponse
+from nio.responses import (
+    LoginResponse,
+    SyncResponse,
+    WhoamiResponse,
+)
 
 from bot_commands import CommandHandler
 from config import Config
@@ -90,17 +94,45 @@ class FMatrixBot:
             logger.error("Homeserver probe failed: %s (%s)", url, e)
 
     async def login(self):
-        """Log in to the Matrix server."""
+        """Authenticate with the Matrix homeserver.
+
+        If MATRIX_ACCESS_TOKEN is configured, use it directly and verify it with
+        /whoami. Otherwise fall back to password login.
+        """
+
+        access_token = getattr(self.config, "matrix_access_token", None)
+
+        if access_token:
+            logger.info("Using Matrix access token")
+
+            self.client.access_token = access_token
+            self.client.user_id = self.config.matrix_user_id
+
+            response = await self.client.whoami()
+
+            if isinstance(response, WhoamiResponse):
+                logger.info(
+                    "Access token verified. Logged in as %s",
+                    response.user_id,
+                )
+                return True
+
+            logger.error("Access token verification failed: %s", response)
+            return False
+
+        logger.info("Using Matrix password login")
+
         login_response = await self.client.login(self.config.matrix_password)
 
         if isinstance(login_response, LoginResponse):
             logger.info(
-                f"Logged in successfully. Device ID: {login_response.device_id}"
+                "Logged in successfully. Device ID: %s",
+                login_response.device_id,
             )
             return True
-        else:
-            logger.error(f"Login failed: {login_response}")
-            return False
+
+        logger.error("Login failed: %s", login_response)
+        return False
 
     async def join_configured_rooms(self):
         """Join pre-configured rooms."""
