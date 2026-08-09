@@ -52,12 +52,72 @@ class Config:
             os.environ["SSL_CERT_FILE"] = file_config["SSL_CERT_FILE"]
 
         # Matrix Configuration
-        self.matrix_homeserver = _get("MATRIX_HOMESERVER", file_config, "https://matrix.org")
-        self.matrix_user_id = _get("MATRIX_USER_ID", file_config, "@fmbot:matrix.org")
-        self.matrix_password = _get("MATRIX_PASSWORD", file_config)
-        self.matrix_access_token = _get("MATRIX_ACCESS_TOKEN", file_config)
-        self.matrix_device_id = _get("MATRIX_DEVICE_ID", file_config, "FMBOT001")
-        self.matrix_store_path = _get("MATRIX_STORE_PATH", file_config, "/data/matrix-store")
+        self.matrix_homeserver = _get(
+            "MATRIX_HOMESERVER",
+            file_config,
+            "https://matrix.org",
+        )
+
+        self.matrix_user_id = _get(
+            "MATRIX_USER_ID",
+            file_config,
+            "@fmbot:matrix.org",
+        )
+
+        self.matrix_password = _get(
+            "MATRIX_PASSWORD",
+            file_config,
+        )
+
+        self.matrix_access_token = _get(
+            "MATRIX_ACCESS_TOKEN",
+            file_config,
+        )
+
+        self.matrix_device_id = _get(
+            "MATRIX_DEVICE_ID",
+            file_config,
+            "FMBOT001",
+        )
+
+        # Matrix E2EE configuration
+        self.matrix_store_path = _get(
+            "MATRIX_STORE_PATH",
+            file_config,
+            "/data/matrix-store",
+        )
+
+        self.matrix_trust_all_devices = (
+            (_get(
+                "MATRIX_TRUST_ALL_DEVICES",
+                file_config,
+                "true",
+            )).lower() == "true"
+        )
+
+        self.matrix_auto_verify = (
+            (_get(
+                "MATRIX_AUTO_VERIFY",
+                file_config,
+                "true",
+            )).lower() == "true"
+        )
+
+        self.matrix_auto_accept_key_requests = (
+            (_get(
+                "MATRIX_AUTO_ACCEPT_KEY_REQUESTS",
+                file_config,
+                "true",
+            )).lower() == "true"
+        )
+
+        self.matrix_encrypt_dms = (
+            (_get(
+                "MATRIX_ENCRYPT_DMS",
+                file_config,
+                "true",
+            )).lower() == "true"
+        )
 
         # Last.fm Configuration
         self.lastfm_api_key = _get("LASTFM_API_KEY", file_config)
@@ -77,7 +137,8 @@ class Config:
 
         # Room Configuration - comma-separated list of room IDs or aliases to join
         rooms_str = _get("AUTO_JOIN_ROOMS", file_config) or ""
-        self.auto_join_rooms = [room.strip() for room in rooms_str.split(",") if room.strip()]
+        self.auto_join_rooms = [room.strip()
+                                for room in rooms_str.split(",") if room.strip()]
 
         # Database Configuration
         data_dir = Path(_get("DATA_DIR", file_config, "./data"))
@@ -85,7 +146,9 @@ class Config:
         self.db_path = str(data_dir / "fmatrix.db")
 
         # Validate required configuration
-        if not self.matrix_password and not self.matrix_access_token:
-            raise ValueError("MATRIX_PASSWORD or MATRIX_ACCESS_TOKEN is required (set in environment or config file)")
+        if (not self.matrix_password and not self.matrix_access_token):
+            raise ValueError(
+                "Either MATRIX_PASSWORD or MATRIX_ACCESS_TOKEN must be configured.")
         if not self.lastfm_api_key:
-            raise ValueError("LASTFM_API_KEY is required (set in environment or config file)")
+            raise ValueError(
+                "LASTFM_API_KEY is required (set in environment or config file)")

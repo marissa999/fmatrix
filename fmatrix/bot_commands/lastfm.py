@@ -1887,8 +1887,18 @@ The token expires in 10 minutes.
             )
             logger.error(f"Chart generation error: {e}", exc_info=True)
 
-    async def send_message(self, room: MatrixRoom, message: str, client: AsyncClient):
-        """Send a message to the room."""
+    async def send_message(
+        self,
+        room: MatrixRoom,
+        message: str,
+        client: AsyncClient,
+    ):
+        """Send a message to the room.
+
+        matrix-nio automatically encrypts the message when the room
+        has E2EE enabled. Unencrypted rooms continue to receive normal
+        m.room.message events.
+        """
         response = await client.room_send(
             room_id=room.room_id,
             message_type="m.room.message",
@@ -1899,6 +1909,7 @@ The token expires in 10 minutes.
                 "formatted_body": self._markdown_to_html(message),
             },
         )
+
         return response.event_id if hasattr(response, "event_id") else None
 
     async def send_paginated_message(

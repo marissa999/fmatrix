@@ -2,11 +2,10 @@
 Main Matrix Bot Implementation
 """
 
-from pathlib import Path
-
 import asyncio
 import logging
 import ssl
+from pathlib import Path
 from typing import Optional
 
 import aiohttp
@@ -33,6 +32,7 @@ from lastfm_client import LastfmClient
 from lyrics_client import LyricsClient
 from spotify_client import SpotifyClient
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,37 +41,57 @@ class FMatrixBot:
 
     def __init__(self, config_path=None):
         self.config = Config(config_path=config_path)
+
         self.client: Optional[AsyncClient] = None
         self.db: Optional[Database] = None
+        self.command_handler: Optional[CommandHandler] = None
+
         self.lastfm = LastfmClient(
-            self.config.lastfm_api_key, 
+            self.config.lastfm_api_key,
             self.config.lastfm_api_secret,
         )
+
         self.discogs = None
         if self.config.discogs_user_token:
             self.discogs = DiscogsClient(
                 self.config.discogs_user_token,
             )
+
         self.spotify = None
-        if self.config.spotify_client_id and self.config.spotify_client_secret:
+        if (
+            self.config.spotify_client_id
+            and self.config.spotify_client_secret
+        ):
             self.spotify = SpotifyClient(
                 self.config.spotify_client_id,
                 self.config.spotify_client_secret,
             )
 
         self.lyrics = LyricsClient()
-        self.command_handler: Optional[CommandHandler] = None
+
+    # ------------------------------------------------------------------
+    # Database
+    # ------------------------------------------------------------------
 
     async def init_db(self):
         """Initialize the database."""
         self.db = Database(self.config.db_path)
         await self.db.init()
+
         logger.info("Database initialized")
+
+    # ------------------------------------------------------------------
+    # Matrix client
+    # ------------------------------------------------------------------
 
     async def setup_client(self):
         """Set up Matrix client with persistent E2EE store."""
 
-        Path(self.config.matrix_store_path).mkdir(
+        store_path = Path(
+            self.config.matrix_store_path
+        )
+
+        store_path.mkdir(
             parents=True,
             exist_ok=True,
         )
@@ -79,6 +99,8 @@ class FMatrixBot:
         client_config = AsyncClientConfig(
             request_timeout=120,
             max_timeouts=10,
+            encryption_enabled=True,
+            store_sync_tokens=True,
         )
 
         ssl_context = ssl.create_default_context(
@@ -89,7 +111,7 @@ class FMatrixBot:
             self.config.matrix_homeserver,
             self.config.matrix_user_id,
             device_id=self.config.matrix_device_id,
-            store_path=self.config.matrix_store_path,
+            store_path=str(store_path),
             config=client_config,
             ssl=ssl_context,
         )
@@ -137,65 +159,52 @@ class FMatrixBot:
                 e,
             )
 
+    # ------------------------------------------------------------------
+    # Login
+    # ------------------------------------------------------------------
+
     async def login(self):
         """
         Authenticate with Matrix.
 
         Prefer an existing access token.
         Fall back to password login if no token exists.
+
+        E2EE is initialized through AsyncClientConfig and the
+        persistent matrix-nio store. No manual keys_upload() or
+        keys_query() call is required here.
         """
 
         access_token = self.config.matrix_access_token
 
         if access_token:
-            logger.info("Using Matrix access token")
+            logger.info(
+                "Using Matrix access token"
+            )
 
-            # Required before load_store()
-            self.client.user_id = self.config.matrix_user_id
-            self.client.device_id = self.config.matrix_device_id
+            # These must be set before loading the persistent store.
+            self.client.user_id = (
+                self.config.matrix_user_id
+            )
+            self.client.device_id = (
+                self.config.matrix_device_id
+            )
 
+            # load_store() is synchronous.
             self.client.load_store()
 
             self.client.access_token = access_token
 
             response = await self.client.whoami()
 
-            if isinstance(response, WhoamiResponse):
-                logger.info(
-                    "Access token verified for %s",
-                    response.user_id,
-                )
-
-                await self.initialize_e2ee()
-                return True
-
-            logger.error(
-                "Access token validation failed: %s",
+            if isinstance(
                 response,
-            )
-
-            return False
-
-            
-        if access_token:
-            logger.info(
-                "Using Matrix access token"
-            )
-
-            self.client.access_token = access_token
-            self.client.user_id = (
-                self.config.matrix_user_id
-            )
-
-            response = await self.client.whoami()
-
-            if isinstance(response, WhoamiResponse):
+                WhoamiResponse,
+            ):
                 logger.info(
                     "Access token verified for %s",
                     response.user_id,
                 )
-
-                await self.initialize_e2ee()
 
                 return True
 
@@ -214,14 +223,18 @@ class FMatrixBot:
             self.config.matrix_password
         )
 
-        if isinstance(response, LoginResponse):
-
+        if isinstance(
+            response,
+            LoginResponse,
+        ):
             logger.info(
                 "Logged in successfully. Device ID: %s",
                 response.device_id,
             )
 
-            await self.initialize_e2ee()
+            # If the homeserver assigned a device ID, make sure
+            # the client knows about it.
+            self.client.device_id = response.device_id
 
             return True
 
@@ -232,67 +245,145 @@ class FMatrixBot:
 
         return False
 
-    
+    # ------------------------------------------------------------------
+    # E2EE / device trust
+    # ------------------------------------------------------------------
+
+    def trust_all_known_devices(self):
+        """
+        Trust every known device belonging to other users.
+
+        This must only be called after a sync has populated
+        matrix-nio's device store.
+
+        The bot's own device is deliberately skipped.
+        """
+
+        if not self.config.matrix_trust_all_devices:
+            logger.info(
+                "Automatic device trust is disabled"
+            )
+            return
+
+        if not self.client.olm:
+            logger.warning(
+                "matrix-nio encryption support is unavailable"
+            )
+            return
+
+        device_store = self.client.device_store
+
+        if not device_store:
+            logger.info(
+                "No devices currently present in device store"
+            )
+            return
+
+        trusted_count = 0
+        already_trusted_count = 0
+
+        for user_id, devices in self.client.device_store.items():
+            for device_id, device in devices.items():
+
+                if (
+                    user_id == self.config.matrix_user_id
+                    and device_id == self.config.matrix_device_id
+                ):
+                    continue
+
+                if device.verified:
+                    already_trusted_count += 1
+                    continue
+
+                try:
+                    self.client.verify_device(device)
+
+                    if device.verified:
+                        trusted_count += 1
+
+                        logger.info(
+                            "Automatically trusted device %s for user %s",
+                            device_id,
+                            user_id,
+                        )
+
+                except Exception:
+                    logger.exception(
+                        "Failed to trust device %s for %s",
+                        device_id,
+                        user_id,
+                    )
+
+        if trusted_count or already_trusted_count:
+            logger.info(
+                "E2EE device trust update complete: "
+                "%d newly trusted, %d already trusted",
+                trusted_count,
+                already_trusted_count,
+            )
+
     async def initialize_e2ee(self):
         """
-        Initialize Matrix encryption.
+        Initialize E2EE state after the first sync.
 
-        nio handles key management internally. We only ensure
-        that pending keys are uploaded if needed.
+        matrix-nio performs the actual key management internally.
+        We only apply the bot's configured automatic trust policy.
         """
 
+        if not self.client:
+            return
+
         logger.info(
-            "Initializing Matrix E2EE"
+            "Matrix E2EE enabled"
         )
 
-        try:
-            response = await self.client.keys_upload()
-
-            logger.info(
-                "Device keys uploaded: %s",
-                response,
-            )
-
-        except Exception as e:
-            if "No key upload needed" in str(e):
-                logger.info(
-                    "No device keys need uploading"
-                )
-                return
-
+        if not self.client.olm:
             logger.error(
-                "E2EE initialization failed: %s",
-                e,
-                exc_info=True,
+                "matrix-nio E2EE support is not available. "
+                "Check that matrix-nio[e2e] and libolm are installed."
             )
-            raise    
+            return
+
+        if self.config.matrix_trust_all_devices:
+            logger.info(
+                "Automatic trust of all known devices is enabled"
+            )
+
+        if self.config.matrix_auto_accept_key_requests:
+            logger.info(
+                "Automatic key-request handling is enabled"
+            )
+
+    # ------------------------------------------------------------------
+    # Room handling
+    # ------------------------------------------------------------------
 
     async def join_configured_rooms(self):
         """Join pre-configured rooms."""
 
         if not self.config.auto_join_rooms:
-
             logger.warning(
                 "No rooms configured in AUTO_JOIN_ROOMS"
             )
-
             return
 
         for room in self.config.auto_join_rooms:
 
             try:
+                response = await self.client.join(
+                    room
+                )
 
-                response = await self.client.join(room)
-
-                if hasattr(response, "room_id"):
-
+                if hasattr(
+                    response,
+                    "room_id",
+                ):
                     logger.info(
                         "Successfully joined room: %s",
                         room,
                     )
 
                 else:
-
                     logger.error(
                         "Failed to join room %s: %s",
                         room,
@@ -300,7 +391,6 @@ class FMatrixBot:
                     )
 
             except Exception as e:
-
                 logger.error(
                     "Failed to join room %s: %s",
                     room,
@@ -309,10 +399,7 @@ class FMatrixBot:
 
     async def accept_pending_invites(self):
         """
-        Accept pending invites.
-
-        Encrypted rooms will be handled automatically by nio
-        after joining.
+        Accept all pending room invites.
         """
 
         for room_id in list(
@@ -320,20 +407,20 @@ class FMatrixBot:
         ):
 
             try:
-
                 response = await self.client.join(
                     room_id
                 )
 
-                if hasattr(response, "room_id"):
-
+                if hasattr(
+                    response,
+                    "room_id",
+                ):
                     logger.info(
                         "Accepted invite to %s",
                         room_id,
                     )
 
                 else:
-
                     logger.error(
                         "Failed to accept invite %s: %s",
                         room_id,
@@ -341,7 +428,6 @@ class FMatrixBot:
                     )
 
             except Exception as e:
-
                 logger.error(
                     "Failed accepting invite %s: %s",
                     room_id,
@@ -353,9 +439,7 @@ class FMatrixBot:
         room: MatrixRoom,
         event: InviteEvent,
     ):
-        """
-        Automatically join invited rooms.
-        """
+        """Automatically join invited rooms."""
 
         room_id = room.room_id
 
@@ -365,20 +449,20 @@ class FMatrixBot:
         )
 
         try:
-
             response = await self.client.join(
                 room_id
             )
 
-            if hasattr(response, "room_id"):
-
+            if hasattr(
+                response,
+                "room_id",
+            ):
                 logger.info(
                     "Joined invited room: %s",
                     room_id,
                 )
 
             else:
-
                 logger.error(
                     "Failed joining %s: %s",
                     room_id,
@@ -386,12 +470,15 @@ class FMatrixBot:
                 )
 
         except Exception as e:
-
             logger.error(
                 "Failed joining invited room %s: %s",
                 room_id,
                 e,
             )
+
+    # ------------------------------------------------------------------
+    # Message handling
+    # ------------------------------------------------------------------
 
     async def message_callback(
         self,
@@ -401,15 +488,16 @@ class FMatrixBot:
         """
         Handle incoming messages.
 
-        matrix-nio decrypts encrypted room messages before
-        delivering them here, so this works for both:
-        - m.room.message
-        - m.room.encrypted -> decrypted m.room.message
+        matrix-nio decrypts E2EE messages before delivering the
+        resulting RoomMessage event to this callback.
+
+        The same callback therefore handles both encrypted and
+        unencrypted rooms.
         """
 
         try:
 
-            # Ignore our own messages
+            # Ignore our own messages.
             if event.sender == self.config.matrix_user_id:
                 return
 
@@ -426,7 +514,6 @@ class FMatrixBot:
             )
 
         except Exception as e:
-
             logger.error(
                 "Error handling message: %s",
                 e,
@@ -458,12 +545,15 @@ class FMatrixBot:
             )
 
         except Exception as e:
-
             logger.error(
                 "Error handling reaction: %s",
                 e,
                 exc_info=True,
             )
+
+    # ------------------------------------------------------------------
+    # Cleanup
+    # ------------------------------------------------------------------
 
     async def close(self):
         """Close resources."""
@@ -480,6 +570,10 @@ class FMatrixBot:
 
         if self.client:
             await self.client.close()
+
+    # ------------------------------------------------------------------
+    # Main run loop
+    # ------------------------------------------------------------------
 
     async def run(self):
         """Run the bot."""
@@ -502,7 +596,6 @@ class FMatrixBot:
         logged_in = await self.login()
 
         if not logged_in:
-
             logger.error(
                 "Matrix login failed; exiting."
             )
@@ -520,7 +613,7 @@ class FMatrixBot:
         )
 
         logger.info(
-            "Starting sync loop..."
+            "Starting initial sync..."
         )
 
         try:
@@ -532,6 +625,10 @@ class FMatrixBot:
             await self.close()
 
         return True
+
+    # ------------------------------------------------------------------
+    # Cache cleanup
+    # ------------------------------------------------------------------
 
     async def cache_cleanup_loop(self):
         """Periodically clean old cache entries."""
@@ -565,7 +662,6 @@ class FMatrixBot:
                 runs += 1
 
                 if runs % 24 == 0:
-
                     await self.db.optimize()
 
                 logger.info(
@@ -573,22 +669,28 @@ class FMatrixBot:
                 )
 
             except asyncio.CancelledError:
-
                 raise
 
             except Exception as e:
-
                 logger.error(
                     "Error during cache cleanup: %s",
                     e,
                     exc_info=True,
                 )
 
+    # ------------------------------------------------------------------
+    # Sync
+    # ------------------------------------------------------------------
+
     async def sync_with_invite_handling(self):
         """
-        Sync loop.
+        Run the Matrix sync loop.
 
-        Encryption handling is performed by matrix-nio.
+        The first full-state sync is important for E2EE because it
+        populates the device store and room encryption state.
+
+        After the initial sync we automatically trust all known
+        devices according to the configured trust policy.
         """
 
         logger.info(
@@ -604,13 +706,27 @@ class FMatrixBot:
             initial_sync,
             SyncResponse,
         ):
-
             logger.warning(
                 "Initial sync failed: %s",
                 initial_sync,
             )
+            return
 
-        # Message callbacks
+        logger.info(
+            "Initial sync completed"
+        )
+
+        # The first sync populates the device store.
+        #
+        # This is deliberately done AFTER sync. The matrix-nio
+        # documentation notes that the device store is populated
+        # through syncing and that devices can then be trusted.
+        self.trust_all_known_devices()
+
+        await self.initialize_e2ee()
+
+        # Register callbacks after the initial sync so old events
+        # aren't accidentally processed as new bot commands.
         self.client.add_event_callback(
             self.message_callback,
             RoomMessage,
@@ -632,18 +748,39 @@ class FMatrixBot:
 
         while True:
 
-            await self.accept_pending_invites()
+            try:
 
-            sync_response = await self.client.sync(
-                timeout=10000,
-            )
+                await self.accept_pending_invites()
 
-            if not isinstance(
-                sync_response,
-                SyncResponse,
-            ):
-
-                logger.warning(
-                    "Sync failed: %s",
-                    sync_response,
+                sync_response = await self.client.sync(
+                    timeout=10000,
                 )
+
+                if not isinstance(
+                    sync_response,
+                    SyncResponse,
+                ):
+                    logger.warning(
+                        "Sync failed: %s",
+                        sync_response,
+                    )
+                    continue
+
+                # Every sync can reveal new devices.
+
+                if self.config.matrix_trust_all_devices:
+                    self.trust_all_known_devices()
+
+            except asyncio.CancelledError:
+                raise
+
+            except Exception as e:
+                logger.error(
+                    "Error in Matrix sync loop: %s",
+                    e,
+                    exc_info=True,
+                )
+
+                # Avoid a tight restart loop if the homeserver
+                # temporarily fails.
+                await asyncio.sleep(5)
