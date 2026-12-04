@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-FMatrix - Matrix Bot for Last.fm Stats and Leaderboards
+FMatrix - Matrix Bot for ListenBrainz Stats and Leaderboards
 """
 
 import argparse
@@ -46,7 +46,7 @@ async def health_check_loop():
 
 
 def _parse_args():
-    parser = argparse.ArgumentParser(description="FMatrix - Matrix Bot for Last.fm Stats")
+    parser = argparse.ArgumentParser(description="FMatrix - Matrix Bot for ListenBrainz Stats")
     parser.add_argument(
         "--config",
         "-c",

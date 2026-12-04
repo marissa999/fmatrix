@@ -1,5 +1,5 @@
 [Unit]
-Description=FMatrix - Last.fm Matrix Bot
+Description=FMatrix - ListenBrainz Matrix Bot
 After=network.target
 Wants=network-online.target
 

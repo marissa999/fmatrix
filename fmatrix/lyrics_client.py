@@ -12,7 +12,7 @@ import aiohttp
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://lrclib.net/api"
-USER_AGENT = "fmatrix/0.1.0 (https://github.com/zerw0/fmatrix)"
+USER_AGENT = "fmatrix/0.1.0 (https://github.com/marissa999/fmatrix)"
 
 
 class LyricsClient:
@@ -24,7 +24,8 @@ class LyricsClient:
     async def _get_session(self) -> aiohttp.ClientSession:
         """Get or create aiohttp session."""
         if self.session is None or self.session.closed:
-            self.session = aiohttp.ClientSession(headers={"User-Agent": USER_AGENT})
+            self.session = aiohttp.ClientSession(
+                headers={"User-Agent": USER_AGENT})
         return self.session
 
     async def close(self) -> None:

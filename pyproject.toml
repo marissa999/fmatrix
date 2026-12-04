@@ -4,15 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fmatrix"
-version = "0.1.0"
-description = "A Matrix bot that shows your Last.fm stats directly in your rooms."
+version = "0.2.0"
+description = "A Matrix bot that shows your ListenBrainz stats directly in your rooms."
 readme = "README.md"
 license = { text = "WTFPL" }
 requires-python = ">=3.10"
 authors = [
-    { name = "zerw0" }
+    { name = "zerw0" },
+    { name = "marissachan999" }
 ]
-keywords = ["matrix", "bot", "lastfm", "music", "leaderboard"]
+keywords = ["matrix", "bot", "listenbrainz", "musicbrainz", "music", "leaderboard"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -39,5 +40,5 @@ dependencies = [
 fmatrix = "main:run"
 
 [tool.setuptools]
-py-modules = ["main", "bot", "config", "database", "lastfm_client", "discogs_client", "spotify_client", "lyrics_client"]
+py-modules = ["main", "bot", "config", "database", "listenbrainz_client", "musicbrainz_client", "discogs_client", "spotify_client", "lyrics_client"]
 packages = [{find = {where = ["."], include = ["bot_commands", "bot_commands.*"]}}]

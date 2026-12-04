@@ -111,6 +111,17 @@ class Config:
             )).lower() == "true"
         )
 
+        # If the homeserver rejects the bot's encryption keys because keys
+        # for its device already exist (e.g. the crypto store was lost),
+        # create a fresh device automatically. Needs MATRIX_PASSWORD.
+        self.force_reset_keys = (
+            (_get(
+                "FORCE_RESET_KEYS",
+                file_config,
+                "false",
+            )).lower() == "true"
+        )
+
         self.matrix_encrypt_dms = (
             (_get(
                 "MATRIX_ENCRYPT_DMS",
@@ -119,9 +130,21 @@ class Config:
             )).lower() == "true"
         )
 
-        # Last.fm Configuration
-        self.lastfm_api_key = _get("LASTFM_API_KEY", file_config)
-        self.lastfm_api_secret = _get("LASTFM_API_SECRET", file_config)
+        # ListenBrainz / MusicBrainz Configuration (no credentials required)
+        self.listenbrainz_api_url = _get(
+            "LISTENBRAINZ_API_URL", file_config, "https://api.listenbrainz.org"
+        )
+        # Optional bot token; only raises ListenBrainz rate limits.
+        self.listenbrainz_token = _get("LISTENBRAINZ_TOKEN", file_config)
+        self.musicbrainz_api_url = _get(
+            "MUSICBRAINZ_API_URL", file_config, "https://musicbrainz.org/ws/2"
+        )
+        # MusicBrainz asks clients to identify themselves with a contact.
+        self.user_agent = _get(
+            "USER_AGENT",
+            file_config,
+            "fmatrix/0.2.0 ( https://github.com/marissa999/fmatrix )",
+        )
 
         # Discogs Configuration
         self.discogs_user_token = _get("DISCOGS_USER_TOKEN", file_config)
@@ -149,6 +172,3 @@ class Config:
         if (not self.matrix_password and not self.matrix_access_token):
             raise ValueError(
                 "Either MATRIX_PASSWORD or MATRIX_ACCESS_TOKEN must be configured.")
-        if not self.lastfm_api_key:
-            raise ValueError(
-                "LASTFM_API_KEY is required (set in environment or config file)")

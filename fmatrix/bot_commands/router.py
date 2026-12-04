@@ -8,75 +8,96 @@ logger = logging.getLogger(__name__)
 
 
 class CommandRouterMixin:
+    # Normalized fm subcommands that may also be used without the "fm" prefix.
+    FM_SUBCOMMANDS = {
+        "stats",
+        "topalbums",
+        "topartists",
+        "toptracks",
+        "recent",
+        "link",
+        "whoknows",
+        "whoknowstrack",
+        "whoknowsalbum",
+        "chart",
+        "leaderboard",
+    }
+
+    async def _handle_fm_command(
+        self, room: MatrixRoom, sender: str, args: list, client: AsyncClient
+    ):
+        """Dispatch "fm" (ListenBrainz) subcommands."""
+        if not args:
+            await self.show_now_playing(room, sender, client)
+            return
+
+        sub = self.normalize_command(args[0])
+        rest = args[1:]
+        handlers = {
+            "help": lambda: self.show_help(room, client),
+            "link": lambda: self.link_user(room, sender, rest, client),
+            "token": lambda: self.set_token(room, sender, rest, client),
+            "logout": lambda: self.clear_token(room, sender, client),
+            "stats": lambda: self.show_stats(room, sender, rest, client),
+            "topalbums": lambda: self.show_top_albums(room, sender, rest, client),
+            "topartists": lambda: self.show_top_artists(room, sender, rest, client),
+            "toptracks": lambda: self.show_top_tracks(room, sender, rest, client),
+            "recent": lambda: self.show_recent_tracks(room, sender, rest, client),
+            "track": lambda: self.show_track_info(room, rest, client),
+            "love": lambda: self.love_track_command(room, sender, rest, client),
+            "unlove": lambda: self.unlove_track_command(room, sender, rest, client),
+            "loved": lambda: self.show_loved_tracks(room, sender, rest, client),
+            "whoknows": lambda: self.who_knows(room, sender, rest, client),
+            "whoknowstrack": lambda: self.who_knows_track(room, sender, rest, client),
+            "whoknowsalbum": lambda: self.who_knows_album(room, sender, rest, client),
+            "chart": lambda: self.generate_chart(room, sender, rest, client),
+            "leaderboard": lambda: self.show_leaderboard(room, rest, client),
+            "lyrics": lambda: self.show_lyrics(room, sender, rest, client),
+        }
+
+        if sub == "spotify":
+            if not self.spotify:
+                await self.send_message(
+                    room, "❌ Spotify integration is not configured.", client
+                )
+                return
+            await self.show_spotify_link(room, sender, rest, client)
+        elif sub in handlers:
+            await handlers[sub]()
+        elif len(args) == 1:
+            # "!fm <username>": show that user's current track
+            await self.show_now_playing(room, sender, client, args=args)
+        else:
+            await self.send_message(room, f"Unknown command: {args[0]}", client)
+
     async def handle_command(
         self, room: MatrixRoom, sender: str, message: str, client: AsyncClient
     ):
         """Parse and handle command."""
         try:
             # Parse command
-            logger.info(f"Raw message: '{message}'")
             parts = message[len(self.config.command_prefix) :].split()
-            logger.info(f"Parts after split: {parts}")
             if not parts:
                 return
 
             command = self.normalize_command(parts[0].lower())
             args = parts[1:]
-            logger.info(f"Normalized command: '{command}', args: {args}")
+            # Never log arguments of the token command: they are secrets.
+            if any(self.normalize_command(a) == "token" for a in args[:1]):
+                logger.info(f"Normalized command: '{command}', args: [token, <redacted>]")
+            else:
+                logger.info(f"Normalized command: '{command}', args: {args}")
+
+            # Top-level shortcuts for fm subcommands (e.g. "!s" == "!fm stats")
+            if command in self.FM_SUBCOMMANDS:
+                args = [command] + args
+                command = "listenbrainz"
 
             # Route to appropriate handler
             if command == "help":
                 await self.show_help(room, client)
-            elif command == "lastfm":
-                if not args:
-                    await self.show_now_playing(room, sender, client)
-                elif self.normalize_command(args[0]) == "help":
-                    await self.show_help(room, client)
-                elif self.normalize_command(args[0]) == "link":
-                    await self.link_user(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "authcomplete":
-                    await self.complete_auth_flow(room, sender, client)
-                elif self.normalize_command(args[0]) == "sessionkey":
-                    await self.set_session_key(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "stats":
-                    await self.show_stats(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "topalbums":
-                    await self.show_top_albums(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "topartists":
-                    await self.show_top_artists(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "toptracks":
-                    await self.show_top_tracks(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "recent":
-                    await self.show_recent_tracks(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "track":
-                    await self.show_track_info(room, args[1:], client)
-                elif self.normalize_command(args[0]) == "love":
-                    await self.love_track_command(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "unlove":
-                    await self.unlove_track_command(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "loved":
-                    await self.show_loved_tracks(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "whoknows":
-                    await self.who_knows(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "whoknowstrack":
-                    await self.who_knows_track(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "whoknowsalbum":
-                    await self.who_knows_album(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "chart":
-                    await self.generate_chart(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "leaderboard":
-                    await self.show_leaderboard(room, args[1:], client)
-                elif self.normalize_command(args[0]) == "spotify":
-                    if not self.spotify:
-                        await self.send_message(
-                            room, "❌ Spotify integration is not configured.", client
-                        )
-                        return
-                    await self.show_spotify_link(room, sender, args[1:], client)
-                elif self.normalize_command(args[0]) == "lyrics":
-                    await self.show_lyrics(room, sender, args[1:], client)
-                else:
-                    await self.send_message(room, f"Unknown command: {args[0]}", client)
+            elif command == "listenbrainz":
+                await self._handle_fm_command(room, sender, args, client)
             elif command == "discogs":
                 if not self.discogs:
                     await self.send_message(
@@ -114,7 +135,7 @@ class CommandRouterMixin:
                     return
 
                 if not args:
-                    # No args - show now playing from Last.fm and search on Spotify
+                    # No args - use the current ListenBrainz track
                     await self.show_spotify_link(room, sender, [], client)
                 else:
                     # Search for specific track

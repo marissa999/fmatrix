@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from .base import CommandHandlerBase
 from .router import CommandRouterMixin
-from .lastfm import LastfmCommandsMixin
+from .listenbrainz import ListenBrainzCommandsMixin
 from .discogs import DiscogsCommandsMixin
 
 
-class CommandHandler(CommandRouterMixin, LastfmCommandsMixin, DiscogsCommandsMixin, CommandHandlerBase):
+class CommandHandler(CommandRouterMixin, ListenBrainzCommandsMixin, DiscogsCommandsMixin, CommandHandlerBase):
     pass

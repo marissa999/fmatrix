@@ -5,7 +5,7 @@ version: '3.8'
 # CONFIG_FILE=/path/in/container (values in the file override env).
 services:
   fmbot:
-    image: ghcr.io/zerw0/fmatrix:latest
+    image: ghcr.io/marissa999/fmatrix:latest
     container_name: fmatrix-bot
     env_file:
       - .env
