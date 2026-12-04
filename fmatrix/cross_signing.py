@@ -15,6 +15,7 @@ Signing all of the bot account's devices is intended: every session of
 this account belongs to the bot.
 """
 
+import base64
 import json
 import logging
 import os
@@ -24,10 +25,43 @@ from typing import Any, Dict, Optional, Tuple
 
 import aiohttp
 import certifi
+# pycryptodome is a hard dependency of matrix-nio. (matrix-nio >= 0.26 uses
+# vodozemac instead of python-olm, and vodozemac's Python bindings have no
+# standalone Ed25519 signing key.)
+from Crypto.PublicKey import ECC
+from Crypto.Signature import eddsa
 
 logger = logging.getLogger(__name__)
 
 STATE_FILE = "fmatrix_cross_signing.json"
+
+
+def _unpadded_b64(data: bytes) -> str:
+    return base64.b64encode(data).decode().rstrip("=")
+
+
+def _encode_seed(seed: bytes) -> str:
+    return _unpadded_b64(seed)
+
+
+def _decode_seed(seed: str) -> bytes:
+    return base64.b64decode(seed + "=" * (-len(seed) % 4))
+
+
+class Ed25519Signer:
+    """Ed25519 key from a 32-byte seed (same scheme as libolm's PkSigning)."""
+
+    def __init__(self, seed: bytes):
+        self._key = ECC.construct(curve="Ed25519", seed=seed)
+        self.public_key = _unpadded_b64(self._key.public_key().export_key(format="raw"))
+
+    @staticmethod
+    def generate_seed() -> bytes:
+        return os.urandom(32)
+
+    def sign(self, message: str) -> str:
+        signature = eddsa.new(self._key, "rfc8032").sign(message.encode("utf-8"))
+        return _unpadded_b64(signature)
 
 
 def canonical_json(obj: Any) -> str:
@@ -101,9 +135,9 @@ class CrossSigning:
     # Key creation
     # ------------------------------------------------------------------
 
-    def _build_public_keys(self, olm, seeds: Dict[str, str]) -> Dict[str, Any]:
+    def _build_public_keys(self, seeds: Dict[str, str]) -> Dict[str, Any]:
         user_id = self.client.user_id
-        master = self._signer(olm, seeds["master"])
+        master = self._signer(seeds["master"])
         result = {}
         master_key = {
             "user_id": user_id,
@@ -113,7 +147,7 @@ class CrossSigning:
         result["master_key"] = master_key
 
         for name, usage in (("self_signing", "self_signing_key"), ("user_signing", "user_signing_key")):
-            signer = self._signer(olm, seeds[name])
+            signer = self._signer(seeds[name])
             key = {
                 "user_id": user_id,
                 "usage": [name],
@@ -126,8 +160,8 @@ class CrossSigning:
         return result
 
     @staticmethod
-    def _signer(olm, seed: str):
-        return olm.PkSigning(_decode_seed(seed))
+    def _signer(seed: str) -> Ed25519Signer:
+        return Ed25519Signer(_decode_seed(seed))
 
     async def _upload_keys(self, public_keys: Dict[str, Any]) -> bool:
         path = "/_matrix/client/v3/keys/device_signing/upload"
@@ -163,12 +197,6 @@ class CrossSigning:
 
     async def ensure(self) -> None:
         """Make sure cross-signing keys exist and all own devices are signed."""
-        try:
-            import olm  # provided by matrix-nio[e2e] (python-olm)
-        except ImportError:
-            logger.warning("python-olm is not installed; skipping cross-signing")
-            return
-
         user_id = self.client.user_id
         status, data = await self._request(
             "/_matrix/client/v3/keys/query", {"device_keys": {user_id: []}}
@@ -180,7 +208,7 @@ class CrossSigning:
         server_master = _first_key((data.get("master_keys") or {}).get(user_id))
         server_ssk = _first_key((data.get("self_signing_keys") or {}).get(user_id))
         seeds = self._load_seeds()
-        local_master = self._signer(olm, seeds["master"]).public_key if seeds else None
+        local_master = self._signer(seeds["master"]).public_key if seeds else None
 
         if server_master and server_master != local_master:
             if not (self.config.force_reset_keys and self.config.matrix_password):
@@ -197,18 +225,18 @@ class CrossSigning:
 
         if not seeds:
             seeds = {
-                name: _encode_seed(olm.PkSigning.generate_seed())
+                name: _encode_seed(Ed25519Signer.generate_seed())
                 for name in ("master", "self_signing", "user_signing")
             }
             # Save first: if the upload succeeds, the keys must not be lost.
             self._save_seeds(seeds)
 
-        self_signing = self._signer(olm, seeds["self_signing"])
+        self_signing = self._signer(seeds["self_signing"])
 
-        if server_master != self._signer(olm, seeds["master"]).public_key or (
+        if server_master != self._signer(seeds["master"]).public_key or (
             server_ssk != self_signing.public_key
         ):
-            public_keys = self._build_public_keys(olm, seeds)
+            public_keys = self._build_public_keys(seeds)
             if not await self._upload_keys(public_keys):
                 return
             logger.info("Uploaded cross-signing keys for %s", user_id)
@@ -260,14 +288,3 @@ class CrossSigning:
             user_id,
             ", ".join(sorted(to_upload)),
         )
-
-
-# PkSigning seeds are 32 random bytes; store them as unpadded base64 text.
-def _encode_seed(seed: bytes) -> str:
-    import base64
-    return base64.b64encode(seed).decode().rstrip("=")
-
-
-def _decode_seed(seed: str) -> bytes:
-    import base64
-    return base64.b64decode(seed + "=" * (-len(seed) % 4))
