@@ -122,6 +122,16 @@ class Config:
             )).lower() == "true"
         )
 
+        # Sign the bot's own sessions with cross-signing keys, so clients
+        # don't warn "Encrypted by a device not verified by its owner".
+        self.matrix_cross_signing = (
+            (_get(
+                "MATRIX_CROSS_SIGNING",
+                file_config,
+                "true",
+            )).lower() == "true"
+        )
+
         self.matrix_encrypt_dms = (
             (_get(
                 "MATRIX_ENCRYPT_DMS",

@@ -32,6 +32,7 @@ from nio.responses import (
 
 from bot_commands import CommandHandler
 from config import Config
+from cross_signing import CrossSigning
 from database import Database
 from discogs_client import DiscogsClient
 from listenbrainz_client import ListenBrainzClient
@@ -96,6 +97,8 @@ class FMatrixBot:
         self._reset_failed = False
         # client the event callbacks were registered on
         self._callbacks_client = None
+        # client whose sessions were cross-signed at startup
+        self._cross_signed_client = None
         self._background_tasks: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------------
@@ -684,6 +687,17 @@ class FMatrixBot:
         )
         return True
 
+    async def verify_own_sessions(self):
+        """Cross-sign all sessions of the bot account (see cross_signing.py)."""
+
+        if not self.config.matrix_cross_signing or not self.client.olm:
+            return
+
+        try:
+            await CrossSigning(self.client, self.config).ensure()
+        except Exception:
+            logger.exception("Verifying the bot's own sessions failed")
+
     async def megolm_event_callback(
         self,
         room: MatrixRoom,
@@ -1078,6 +1092,8 @@ class FMatrixBot:
 
                 self.listenbrainz.purge_cache()
 
+                await self.verify_own_sessions()
+
                 runs += 1
 
                 if runs % 24 == 0:
@@ -1152,6 +1168,10 @@ class FMatrixBot:
         await self.initialize_e2ee()
 
         await self.crypto_maintenance()
+
+        if self._cross_signed_client is not self.client:
+            self._cross_signed_client = self.client
+            await self.verify_own_sessions()
 
         # Register callbacks after the initial sync so old events
         # aren't accidentally processed as new bot commands. This method

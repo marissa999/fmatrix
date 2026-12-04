@@ -204,6 +204,7 @@ MATRIX_PASSWORD=hunter2                      # Bot password (or MATRIX_ACCESS_TO
 MATRIX_DEVICE_ID=FMBOT001                    # Optional: device ID used for password login
 MATRIX_STORE_PATH=/data/matrix-store         # Optional: E2EE key store, keep it persistent
 FORCE_RESET_KEYS=false                       # Optional: create a fresh device if the server rejects the bot's keys (see below)
+MATRIX_CROSS_SIGNING=true                    # Optional: verify the bot's own sessions (see below)
 LISTENBRAINZ_API_URL=https://api.listenbrainz.org   # Optional: change for a self-hosted instance
 LISTENBRAINZ_TOKEN=                          # Optional: bot's own LB token (higher rate limits, better artist images)
 MUSICBRAINZ_API_URL=https://musicbrainz.org/ws/2    # Optional: MusicBrainz mirror
@@ -242,6 +243,8 @@ If the store is lost while the device ID stays the same, the homeserver still ha
     -d '{"type": "m.login.password", "identifier": {"type": "m.id.user", "user": "yourbot"}, "password": "…", "device_id": "FMBOT002", "initial_device_display_name": "fmatrix"}'
   ```
   Put the returned `access_token` and `device_id` into `MATRIX_ACCESS_TOKEN` and `MATRIX_DEVICE_ID`. Then remove the old session from the bot account (e.g. in Element, *Settings → Sessions*).
+
+**Verified sessions:** at startup, and then once an hour, the bot cross-signs (verifies) every session of its own account. Clients then stop showing "Encrypted by a device not verified by its owner". The first time, it creates the account's cross-signing keys and stores their private part in `MATRIX_STORE_PATH/fmatrix_cross_signing.json` (mode 600). Keep that file as safe as the rest of the store. Many homeservers ask for the password when these keys are first uploaded, so that one-time step may need `MATRIX_PASSWORD`. If the account already has cross-signing keys the bot doesn't know (for example, you set them up in Element while logged in as the bot), the bot only replaces them when `FORCE_RESET_KEYS=true` and `MATRIX_PASSWORD` are set. In that case, anyone who had verified the bot sees that its identity changed. Set `MATRIX_CROSS_SIGNING=false` to turn all of this off.
 
 Messages encrypted before the bot joined, or for its old device, can't be decrypted. A few `no session found` warnings for them are normal.
 

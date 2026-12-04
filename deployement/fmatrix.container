@@ -1,0 +1,27 @@
+[Unit]
+Description=FMatrix Bot
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=fmatrix-bot
+Image=ghcr.io/marissa999/fmatrix:latest
+AutoUpdate=registry
+
+EnvironmentFile=/opt/fmatrix/variables.env
+Environment=PYTHONUNBUFFERED=1
+Environment=DATA_DIR=/data
+
+Volume=/opt/fmatrix/data:/data:rw
+
+HealthCmd=/bin/sh -c 'test -f /data/health && [ $(($(date +%%s) - $(cat /data/health))) -lt 90 ]'
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=40s
+
+[Service]
+Restart=unless-stopped
+
+[Install]
+WantedBy=multi-user.target
