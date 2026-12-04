@@ -2,6 +2,7 @@
 Spotify API client for searching tracks and getting Spotify links.
 """
 
+import asyncio
 import logging
 from typing import Optional, Dict, List
 import spotipy
@@ -41,7 +42,11 @@ class SpotifyClient:
         """
         try:
             client = self._get_client()
-            results = client.search(q=query, type='track', limit=limit)
+            # spotipy is blocking; run it in a worker thread so it does not
+            # stall the event loop (and with it the Matrix sync loop).
+            results = await asyncio.to_thread(
+                client.search, q=query, type='track', limit=limit
+            )
 
             if results and results.get('tracks') and results['tracks'].get('items'):
                 tracks = results['tracks']['items']

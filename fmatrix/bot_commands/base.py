@@ -2,13 +2,14 @@ from __future__ import annotations
 
 """Shared base utilities and state for split bot command handlers."""
 
+import asyncio
 import logging
 import os
 import re
 import time
 from difflib import SequenceMatcher
 from io import BytesIO
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, TypeVar
 
 import aiohttp
 from nio import AsyncClient, MatrixRoom
@@ -20,6 +21,30 @@ from database import Database
 from lastfm_client import LastfmClient
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+R = TypeVar("R")
+
+# How many Last.fm/image requests one command may have in flight at once.
+MAX_CONCURRENT_REQUESTS = 5
+
+
+async def gather_limited(
+    items: Iterable[T],
+    func: Callable[[T], Awaitable[R]],
+    limit: int = MAX_CONCURRENT_REQUESTS,
+) -> List[R]:
+    """Run func over items concurrently (at most limit at a time).
+
+    Results are returned in the same order as items.
+    """
+    semaphore = asyncio.Semaphore(limit)
+
+    async def run(item: T) -> R:
+        async with semaphore:
+            return await func(item)
+
+    return await asyncio.gather(*(run(item) for item in items))
 
 
 class PaginationManager:

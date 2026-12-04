@@ -69,6 +69,13 @@ class FMatrixBot:
 
         self.lyrics = LyricsClient()
 
+        # matrix-nio awaits event callbacks inside client.sync(), so a slow
+        # command would stall the sync loop. Commands are therefore run as
+        # background tasks. A per-room lock keeps events of one room handled
+        # one after another, in the order they arrived.
+        self._room_locks: dict[str, asyncio.Lock] = {}
+        self._background_tasks: set[asyncio.Task] = set()
+
     # ------------------------------------------------------------------
     # Database
     # ------------------------------------------------------------------
@@ -480,6 +487,29 @@ class FMatrixBot:
     # Message handling
     # ------------------------------------------------------------------
 
+    def _spawn_in_room(self, room_id: str, coro):
+        """Run coro in the background, serialized with other work in the room."""
+
+        lock = self._room_locks.get(room_id)
+        if lock is None:
+            lock = self._room_locks[room_id] = asyncio.Lock()
+
+        async def runner():
+            async with lock:
+                try:
+                    await coro
+                except Exception as e:
+                    logger.error(
+                        "Error handling event in %s: %s",
+                        room_id,
+                        e,
+                        exc_info=True,
+                    )
+
+        task = asyncio.create_task(runner())
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
     async def message_callback(
         self,
         room: MatrixRoom,
@@ -506,11 +536,14 @@ class FMatrixBot:
             ):
                 return
 
-            await self.command_handler.handle_command(
-                room=room,
-                sender=event.sender,
-                message=event.body,
-                client=self.client,
+            self._spawn_in_room(
+                room.room_id,
+                self.command_handler.handle_command(
+                    room=room,
+                    sender=event.sender,
+                    message=event.body,
+                    client=self.client,
+                ),
             )
 
         except Exception as e:
@@ -537,11 +570,14 @@ class FMatrixBot:
             if event.sender == self.config.matrix_user_id:
                 return
 
-            await self.command_handler.handle_reaction(
-                room=room,
-                event=event,
-                sender=event.sender,
-                client=self.client,
+            self._spawn_in_room(
+                room.room_id,
+                self.command_handler.handle_reaction(
+                    room=room,
+                    event=event,
+                    sender=event.sender,
+                    client=self.client,
+                ),
             )
 
         except Exception as e:

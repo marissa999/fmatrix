@@ -11,6 +11,8 @@ from nio import AsyncClient, MatrixRoom
 from nio.responses import UploadError, UploadResponse
 from PIL import Image
 
+from .base import gather_limited
+
 logger = logging.getLogger(__name__)
 
 
@@ -1013,11 +1015,13 @@ The token expires in 10 minutes.
             return
 
         # Fetch stats
-        leaderboard_data = []
-        for matrix_user, lastfm_user in user_mapping.items():
-            stats = await self.lastfm.get_user_stats(lastfm_user)
-            if stats:
-                leaderboard_data.append({"lastfm": lastfm_user, "stats": stats})
+        lastfm_users = list(user_mapping.values())
+        all_stats = await gather_limited(lastfm_users, self.lastfm.get_user_stats)
+        leaderboard_data = [
+            {"lastfm": lastfm_user, "stats": stats}
+            for lastfm_user, stats in zip(lastfm_users, all_stats)
+            if stats
+        ]
 
         if not leaderboard_data:
             await self.send_message(room, "❌ Could not fetch stats", client)
@@ -1241,8 +1245,7 @@ The token expires in 10 minutes.
         )
 
         # Fetch each user's playcount for this specific artist (with caching)
-        room_listeners = []
-        for matrix_user, lastfm_user in user_mapping.items():
+        async def _fetch_listener(lastfm_user):
             try:
                 # Check cache first
                 cached_playcount = await self.db.get_cached_playcount(
@@ -1273,10 +1276,18 @@ The token expires in 10 minutes.
                         playcount = 0
 
                 if playcount > 0:
-                    room_listeners.append({"user": lastfm_user, "plays": playcount})
+                    return {"user": lastfm_user, "plays": playcount}
             except Exception as e:
                 logger.error(f"Error fetching artist playcount for {lastfm_user}: {e}")
-                pass
+                return None
+
+        room_listeners = [
+            entry
+            for entry in await gather_limited(
+                list(user_mapping.values()), _fetch_listener
+            )
+            if entry
+        ]
 
         room_listeners.sort(key=lambda x: x["plays"], reverse=True)
 
@@ -1384,8 +1395,7 @@ The token expires in 10 minutes.
             return
 
         # Fetch each user's playcount for this specific track (with caching)
-        room_listeners = []
-        for matrix_user, lastfm_user in user_mapping.items():
+        async def _fetch_listener(lastfm_user):
             try:
                 # Check cache first
                 cached_playcount = await self.db.get_cached_playcount(
@@ -1427,7 +1437,7 @@ The token expires in 10 minutes.
                         playcount = 0
 
                 if playcount > 0:
-                    room_listeners.append(
+                    return (
                         {
                             "user": lastfm_user,
                             "track": track_name,
@@ -1437,7 +1447,15 @@ The token expires in 10 minutes.
                     )
             except Exception as e:
                 logger.error(f"Error fetching track playcount for {lastfm_user}: {e}")
-                pass
+                return None
+
+        room_listeners = [
+            entry
+            for entry in await gather_limited(
+                list(user_mapping.values()), _fetch_listener
+            )
+            if entry
+        ]
 
         if not room_listeners:
             await self.send_message(
@@ -1551,8 +1569,7 @@ The token expires in 10 minutes.
             return
 
         # Fetch each user's playcount for this specific album (with caching)
-        room_listeners = []
-        for matrix_user, lastfm_user in user_mapping.items():
+        async def _fetch_listener(lastfm_user):
             try:
                 # Check cache first
                 cached_playcount = await self.db.get_cached_playcount(
@@ -1594,7 +1611,7 @@ The token expires in 10 minutes.
                         playcount = 0
 
                 if playcount > 0:
-                    room_listeners.append(
+                    return (
                         {
                             "user": lastfm_user,
                             "album": album_name,
@@ -1604,7 +1621,15 @@ The token expires in 10 minutes.
                     )
             except Exception as e:
                 logger.error(f"Error fetching album playcount for {lastfm_user}: {e}")
-                pass
+                return None
+
+        room_listeners = [
+            entry
+            for entry in await gather_limited(
+                list(user_mapping.values()), _fetch_listener
+            )
+            if entry
+        ]
 
         if not room_listeners:
             await self.send_message(
@@ -1748,13 +1773,9 @@ The token expires in 10 minutes.
         album_tiles = []  # List of (image, album_name, artist_name, has_cover)
 
         session = await self.lastfm.get_session()
-        for album in albums:
-            if len(album_tiles) >= total_albums:
-                break
 
+        async def _download_cover(album) -> Optional[Image.Image]:
             image_url = None
-            album_name = album.get("name", "Unknown")
-            artist_name = self._extract_artist_name(album.get("artist", {}))
 
             # Get extralarge image (300x300)
             album_images = album.get("image", [])
@@ -1766,22 +1787,38 @@ The token expires in 10 minutes.
                             image_url = url
                             break
 
-            # Download image
-            if image_url:
-                try:
-                    async with session.get(
-                        image_url, timeout=aiohttp.ClientTimeout(total=10)
-                    ) as resp:
-                        if resp.status == 200:
-                            image_data = await resp.read()
-                            img = Image.open(BytesIO(image_data))
-                            img = img.resize(
-                                (tile_size, tile_size), Image.Resampling.LANCZOS
-                            )
-                            album_tiles.append((img, album_name, artist_name, True))
-                            continue
-                except Exception as e:
-                    logger.warning(f"Failed to download album image: {e}")
+            if not image_url:
+                return None
+
+            try:
+                async with session.get(
+                    image_url, timeout=aiohttp.ClientTimeout(total=10)
+                ) as resp:
+                    if resp.status == 200:
+                        image_data = await resp.read()
+                        img = Image.open(BytesIO(image_data))
+                        return img.resize(
+                            (tile_size, tile_size), Image.Resampling.LANCZOS
+                        )
+            except Exception as e:
+                logger.warning(f"Failed to download album image: {e}")
+            return None
+
+        # Each album yields at most one tile, so only the first total_albums
+        # albums can ever be used. Download their covers concurrently.
+        candidate_albums = albums[:total_albums]
+        covers = await gather_limited(candidate_albums, _download_cover, limit=8)
+
+        for album, cover in zip(candidate_albums, covers):
+            if len(album_tiles) >= total_albums:
+                break
+
+            album_name = album.get("name", "Unknown")
+            artist_name = self._extract_artist_name(album.get("artist", {}))
+
+            if cover is not None:
+                album_tiles.append((cover, album_name, artist_name, True))
+                continue
 
             # Skip or create placeholder based on flag
             if skip_empty:
